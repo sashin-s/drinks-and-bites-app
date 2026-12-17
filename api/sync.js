@@ -7,8 +7,17 @@
 // Each order is stored once by id. A deleted order is stored as {"id":..,"_del":1}
 // so other phones learn about the delete. "__menu" holds the menu and offer switches.
 
-const URL_ = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-const TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+// Vercel names these KV_REST_API_URL / KV_REST_API_TOKEN, or <PREFIX>_KV_REST_API_URL if a custom
+// prefix was chosen when connecting the database; Upstash's own names also work.
+function env(...suffixes) {
+  for (const sfx of suffixes) if (process.env[sfx]) return process.env[sfx];
+  for (const sfx of suffixes) {
+    const k = Object.keys(process.env).find((key) => key.endsWith("_" + sfx) && process.env[key]);
+    if (k) return process.env[k];
+  }
+}
+const URL_ = env("KV_REST_API_URL", "UPSTASH_REDIS_REST_URL");
+const TOKEN = env("KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_TOKEN");
 
 // Runs inside Redis, so a write and the read that follows it happen in one step.
 const SCRIPT = `

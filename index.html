@@ -249,7 +249,7 @@ function save(){lsSet(KEY,db);syncSoon()}
 // Changes are uploaded when online, and other phones' changes are pulled in every few seconds.
 var SK="stall_sync";
 var known=lsGet(SK)||{rev:0,o:{},m:"",ready:false};   // what the server has, as fingerprints
-var syncing=false,syncAgain=false,syncState="start",syncT=null,unsynced=0,renderLater=false;
+var syncErr="",syncing=false,syncAgain=false,syncState="start",syncT=null,unsynced=0,renderLater=false;
 function fp(str){var x=2166136261;for(var i=0;i<str.length;i++){x^=str.charCodeAt(i);x=Math.imul(x,16777619)}return (x>>>0).toString(36)+"."+str.length}
 function menuStr(){return JSON.stringify({menu:db.menu,offers:db.offers})}
 function localOps(){   // everything on this phone the server doesn't have yet
@@ -268,13 +268,21 @@ function syncNow(){
   var req=ops.length
     ?fetch("api/sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({since:known.rev,ops:ops.map(function(o){return [o[0],o[1]]})})})
     :fetch("api/sync?since="+known.rev,{cache:"no-store"});
-  req.then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json()}).then(function(res){
+  req.then(function(r){
+    if(!r.ok)return r.json().catch(function(){return {}}).then(function(j){var e=new Error(j.error||"HTTP "+r.status);e.status=r.status;throw e});
+    return r.json();
+  }).then(function(res){
     if(res.rev<known.rev){known.o={};known.m=""}   // the database was emptied: send everything again
     ops.forEach(function(o){if(o[0]==="__menu")known.m=fp(o[1]);else known.o[o[0]]=o[2]?"x":fp(o[1])});
     applyRemote(res);
     known.rev=res.rev;known.ready=true;lsSet(SK,known);
-    syncState="ok";
-  }).catch(function(){syncState="off"}).then(function(){
+    syncState="ok";syncErr="";
+  }).catch(function(e){
+    if(!e||!e.status){syncState="off";syncErr="Can't reach the server. Check the internet connection."}
+    else if(e.status===404){syncState="noapi";syncErr="The sync server wasn't found (api/sync). Open the app from its Vercel link, not a local copy."}
+    else if(/No database/i.test(e.message)){syncState="nodb";syncErr="No database is connected. In Vercel, open the project's Storage tab, connect Upstash Redis, then redeploy."}
+    else{syncState="err";syncErr="Sync failed: "+e.message}
+  }).then(function(){
     syncing=false;
     unsynced=known.ready?localOps().length:0;
     renderHeader();
@@ -313,9 +321,14 @@ function applyRemote(res){
 }
 function syncLabel(){
   if(syncState==="local"||syncState==="start")return "";
-  if(syncState==="off")return " · Offline"+(unsynced?" ("+unsynced+" to upload)":"");
+  var up=unsynced?" ("+unsynced+" to upload)":"";
+  if(syncState==="off")return " · Offline"+up;
+  if(syncState==="noapi")return " · Not synced: no server"+up;
+  if(syncState==="nodb")return " · Not synced: no database"+up;
+  if(syncState==="err")return " · Not synced"+up;
   return unsynced?" · Syncing…":" · Live";
 }
+$("#hdSub").onclick=function(){toast(syncErr||(syncState==="ok"?"Live: in sync with the other phones.":"Saved on this phone only."));syncNow()};
 document.addEventListener("focusout",function(){if(renderLater){renderLater=false;setTimeout(render,0)}});
 window.addEventListener("online",syncNow);
 document.addEventListener("visibilitychange",function(){if(document.visibilityState==="visible")syncNow()});
