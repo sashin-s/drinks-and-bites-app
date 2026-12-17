@@ -242,7 +242,84 @@ if(!db.seeded.board2){   // December 2026 price board
   db.seeded.board2=true;lsSet(KEY,db);
 }
 if(!db.offers){db.offers={mock:true,taco:true};lsSet(KEY,db)}
-function save(){lsSet(KEY,db)}
+function save(){lsSet(KEY,db);syncSoon()}
+
+// ---------- shared online storage (api/sync on Vercel + Upstash Redis)
+// The phone keeps its own copy in localStorage so selling never stops when the internet drops.
+// Changes are uploaded when online, and other phones' changes are pulled in every few seconds.
+var SK="stall_sync";
+var known=lsGet(SK)||{rev:0,o:{},m:"",ready:false};   // what the server has, as fingerprints
+var syncing=false,syncAgain=false,syncState="start",syncT=null,unsynced=0,renderLater=false;
+function fp(str){var x=2166136261;for(var i=0;i<str.length;i++){x^=str.charCodeAt(i);x=Math.imul(x,16777619)}return (x>>>0).toString(36)+"."+str.length}
+function menuStr(){return JSON.stringify({menu:db.menu,offers:db.offers})}
+function localOps(){   // everything on this phone the server doesn't have yet
+  var ops=[],seen={};
+  db.orders.forEach(function(o){seen[o.id]=1;var s=JSON.stringify(o);if(known.o[o.id]!==fp(s))ops.push([o.id,s,0])});
+  Object.keys(known.o).forEach(function(id){if(!seen[id]&&known.o[id]!=="x")ops.push([id,JSON.stringify({id:id,_del:1}),1])});
+  var ms=menuStr();if(known.m!==fp(ms))ops.push(["__menu",ms,0]);
+  return ops;
+}
+function syncSoon(){clearTimeout(syncT);syncT=setTimeout(syncNow,400)}
+function syncNow(){
+  if(location.protocol==="file:"){syncState="local";return}
+  if(syncing){syncAgain=true;return}
+  syncing=true;
+  var ops=known.ready?localOps():[];   // first contact: download before uploading anything
+  var req=ops.length
+    ?fetch("api/sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({since:known.rev,ops:ops.map(function(o){return [o[0],o[1]]})})})
+    :fetch("api/sync?since="+known.rev,{cache:"no-store"});
+  req.then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json()}).then(function(res){
+    if(res.rev<known.rev){known.o={};known.m=""}   // the database was emptied: send everything again
+    ops.forEach(function(o){if(o[0]==="__menu")known.m=fp(o[1]);else known.o[o[0]]=o[2]?"x":fp(o[1])});
+    applyRemote(res);
+    known.rev=res.rev;known.ready=true;lsSet(SK,known);
+    syncState="ok";
+  }).catch(function(){syncState="off"}).then(function(){
+    syncing=false;
+    unsynced=known.ready?localOps().length:0;
+    renderHeader();
+    if(syncAgain||(syncState==="ok"&&unsynced)){syncAgain=false;syncNow()}
+  });
+}
+function applyRemote(res){
+  var touched=false,gone={};
+  if(res.menu){
+    var mh=fp(res.menu);
+    if(known.m!==mh){
+      var dirty=known.ready&&fp(menuStr())!==known.m;   // unsent menu edits on this phone win
+      known.m=mh;
+      if(!dirty){try{var mm=JSON.parse(res.menu);db.menu=mm.menu||[];if(mm.offers)db.offers=mm.offers;touched=true}catch(e){}}
+    }
+  }
+  var at={};db.orders.forEach(function(o,i){at[o.id]=i});
+  (res.orders||[]).forEach(function(pr){
+    var id=pr[0],str=pr[1],o;try{o=JSON.parse(str)}catch(e){return}
+    var nh=o._del?"x":fp(str);if(known.o[id]===nh)return;   // nothing new (often our own upload coming back)
+    var i=at[id],loc=i===undefined?null:db.orders[i];
+    var dirty=loc?known.o[id]!==fp(JSON.stringify(loc)):(!!known.o[id]&&known.o[id]!=="x");
+    known.o[id]=nh;
+    if(dirty)return;   // this phone changed it too: keep ours, it gets uploaded next
+    if(o._del){if(loc)gone[id]=1}
+    else if(loc)db.orders[i]=o;
+    else db.orders.push(o);
+    touched=true;
+  });
+  if(!touched)return;
+  db.orders=db.orders.filter(function(o){return !gone[o.id]});
+  lsSet(KEY,db);
+  hist=[];   // undo can't safely roll back another phone's changes
+  var ae=document.activeElement;
+  if(tab==="menu"&&ae&&/INPUT|SELECT/.test(ae.tagName))renderLater=true;else render();
+}
+function syncLabel(){
+  if(syncState==="local"||syncState==="start")return "";
+  if(syncState==="off")return " · Offline"+(unsynced?" ("+unsynced+" to upload)":"");
+  return unsynced?" · Syncing…":" · Live";
+}
+document.addEventListener("focusout",function(){if(renderLater){renderLater=false;setTimeout(render,0)}});
+window.addEventListener("online",syncNow);
+document.addEventListener("visibilitychange",function(){if(document.visibilityState==="visible")syncNow()});
+setInterval(function(){if(document.visibilityState==="visible")syncNow()},10000);
 var hist=[];
 var tab="sell",cat="All",cart={},period="today",rankBy="q",cashVal="",noteVal="";
 
@@ -410,7 +487,7 @@ function renderHeader(){
   var to=todayOrders().filter(function(o){return o.done}),rev=0;to.forEach(function(o){rev+=o.total});
   var pending=db.orders.filter(function(o){return !o.done}).length;
   $("#hdTotal").textContent=money(rev);
-  $("#hdSub").textContent=to.length+" paid"+(pending?" · "+pending+" waiting":"");
+  $("#hdSub").textContent=to.length+" paid"+(pending?" · "+pending+" waiting":"")+syncLabel();
   document.querySelectorAll(".nav button").forEach(function(b){
     b.classList.toggle("on",b.dataset.t===tab);
     var c=b.querySelector(".cnt");if(c)c.remove();
@@ -889,7 +966,7 @@ function viewMenu(v){
   });
   v.appendChild(op);
   var d=h("div",{class:"panel"});d.appendChild(h("h2",{text:"Your data"}));
-  d.appendChild(h("p",{class:"help",text:"Mistakes can be undone with the ↶ Undo button at the top. Sales are saved on this phone only. Export CSV from Reports often as a backup. Always use the same phone and browser."}));
+  d.appendChild(h("p",{class:"help",text:"Mistakes can be undone with the ↶ Undo button at the top. Sales and the menu are shared online with every phone that opens the app link, and also kept on this phone so selling continues if the internet drops. Anyone with the link can see and change everything, so download the Excel file from Reports often as a backup."}));
   var cl=h("button",{class:"ghost danger",text:"Delete all sales (use after testing)"});
   cl.onclick=function(){
     if(cl.dataset.s!=="1"){cl.dataset.s="1";cl.textContent="Tap again: this erases every sale";return}
@@ -899,6 +976,7 @@ function viewMenu(v){
 }
 
 render();
+syncNow();
 setInterval(function(){if(tab==="orders")render()},30000);
 // keep the screen on while the stall is open (where the phone allows it)
 var wl=null;

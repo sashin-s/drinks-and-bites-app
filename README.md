@@ -1,12 +1,21 @@
 # Stall Till
 
-A point-of-sale app for a one-person drinks and snacks stall, made for a phone. It is a single HTML file with no server, no build step and no internet needed once it's open.
+A point-of-sale app for a one-person drinks and snacks stall, made for a phone. It is one HTML page plus a small server function. When it's deployed on Vercel, every phone that opens the link sees the same live orders, counts and sales. It keeps working offline and catches up when the internet comes back.
 
 ## Getting started
 
-1. Open `Stall Till App.html` in a phone browser (Chrome on Android or Safari on iPhone).
-2. Optional: use **Add to Home Screen** so it opens full screen like an app.
-3. Always use the **same phone and the same browser**. Your sales are saved in that browser only.
+### Put it online with Vercel (shared between phones)
+
+1. Push this folder to GitHub, then in Vercel choose **Add New → Project** and import the repo. No build settings are needed.
+2. In the project, open the **Storage** tab, choose **Upstash → Redis** (the free plan is enough) and connect it to the project. This adds the database keys (`KV_REST_API_URL` and `KV_REST_API_TOKEN`) for you.
+3. **Redeploy** so the app picks up the database keys.
+4. Open the Vercel link on each phone. Optional: use **Add to Home Screen** so it opens full screen like an app.
+
+The header shows **Live** when the phone is in sync, or **Offline (n to upload)** while it is waiting for the internet.
+
+### Use it on one phone only
+
+Open `index.html` straight from the phone's files. Everything is saved on that phone only; nothing is shared.
 
 ## How it works
 
@@ -90,15 +99,22 @@ Free items are recorded with each order. Their cost still counts in profit, but 
 Prices match the December 2026 price board. Phones that already have the app update to these prices the next time it opens. Costs, photos and any items you added yourself stay as they were. All of these can be changed in the Menu tab.
 
 ## Your data
-- Everything (menu, orders, photos) is stored in the browser's `localStorage` under the key `stall_v3`.
-- Nothing is sent anywhere. Clearing the browser's site data, switching browsers or changing phones will lose it.
-- **Back up often** by downloading the Excel file from Reports.
-- Data from older versions (`stall_menu_v2`, `stall_day`) is moved over automatically the first time the app opens.
+
+- **Anyone with the Vercel link can see and change everything**, including the menu and all sales, and can use "Delete all sales". Only share the link with people you trust, and download the Excel file from Reports often as a backup.
+- Data is stored in Upstash Redis: each order is saved separately, and the menu (with photos and offer switches) is saved as one item.
+- Each phone also keeps a copy in the browser (`localStorage` keys `stall_v3` and `stall_sync`), so selling continues offline. Orders taken offline upload automatically when the phone is back online.
+- Phones check for changes every 10 seconds while the app is open, and immediately when it is reopened.
+- If two phones change the same order or the menu at the same time, the last change saved wins.
+- Undo works on your own recent changes. When another phone's changes arrive, the undo history is cleared so an undo can't wipe out their work.
+- Order numbers restart each day and are worked out on each phone, so two phones taking orders at the same moment (or one taking orders offline) can occasionally give the same number.
+- Data from older versions (`stall_menu_v2`, `stall_day`) is moved over automatically the first time the app opens. When a phone first connects, it takes the shared menu and uploads any sales it already had.
 - On phones already using the app, the old "Chicken Taco (Pack of 4)" becomes a single "Chicken Taco", and its cost is divided by 4.
+- Upstash's free plan allows about 500,000 requests a month. One phone with the app open makes about 360 an hour, so a few phones open during stall hours fit comfortably.
 
 ## Project files
 
 | File | What it is |
 |---|---|
-| `Stall Till App.html` | The whole app: markup, styles, script and built-in item pictures |
+| `index.html` | The app: markup, styles, script and built-in item pictures |
+| `api/sync.js` | Vercel serverless function that saves and returns shared data from Upstash Redis |
 | `README.md` | This file |
